@@ -19,6 +19,7 @@ import type {
   PluginHookBeforeAgentStartResult,
   PluginHookBeforePromptBuildResult,
 } from "../../../plugins/types.js";
+import { isPluginHookExecutionError } from "../../../plugins/hooks.js";
 import {
   isCronSessionKey,
   isSubagentSessionKey,
@@ -195,6 +196,9 @@ export async function resolvePromptBuildHookResult(params: {
           params.hookCtx,
         )
         .catch((hookErr: unknown) => {
+          if (isPluginHookExecutionError(hookErr) && hookErr.failClosed) {
+            throw hookErr;
+          }
           log.warn(`before_prompt_build hook failed: ${String(hookErr)}`);
           return undefined;
         })
@@ -211,6 +215,9 @@ export async function resolvePromptBuildHookResult(params: {
             params.hookCtx,
           )
           .catch((hookErr: unknown) => {
+            if (isPluginHookExecutionError(hookErr) && hookErr.failClosed) {
+              throw hookErr;
+            }
             log.warn(
               `before_agent_start hook (legacy prompt build path) failed: ${String(hookErr)}`,
             );
