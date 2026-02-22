@@ -64,13 +64,13 @@ export function finalizeNpmSpecArchiveInstall<TResult extends { ok: boolean }>(
     return flowResult;
   }
   if (!flowResult.installResult.ok) {
-    return flowResult.installResult;
+    return flowResult.installResult as NpmSpecArchiveFinalInstallResult<TResult>;
   }
   return {
     ...flowResult.installResult,
     npmResolution: flowResult.npmResolution,
     integrityDrift: flowResult.integrityDrift,
-  };
+  } as NpmSpecArchiveFinalInstallResult<TResult>;
 }
 
 export async function installFromNpmSpecArchive<TResult extends { ok: boolean }>(params: {
