@@ -349,8 +349,14 @@ export async function runWithModelFallback<T>(params: {
           authStore,
           profileIds,
         });
-        if (!shouldProbe) {
-          // Skip without attempting
+        const isPrimary = i === 0;
+
+        // For primary models, use the existing probe logic.
+        // For fallback models, always attempt since rate limits are often model-specific.
+        const shouldAttemptDespiteCooldown = !isPrimary || shouldProbe;
+
+        if (!shouldAttemptDespiteCooldown) {
+          // Skip without attempting (primary model that shouldn't be probed)
           attempts.push({
             provider: candidate.provider,
             model: candidate.model,
@@ -360,10 +366,11 @@ export async function runWithModelFallback<T>(params: {
           continue;
         }
 
-        if (shouldProbe) {
+        if (isPrimary && shouldProbe) {
           // Primary model probe: attempt it despite cooldown to detect recovery.
           lastProbeAttempt.set(probeThrottleKey, now);
         }
+        // For fallback models or probed primaries, continue to attempt the model
       }
     }
     try {
