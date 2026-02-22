@@ -332,39 +332,100 @@ export async function runWithModelFallback<T>(params: {
         store: authStore,
         provider: candidate.provider,
       });
-      const isAnyProfileAvailable = profileIds.some((id) => !isProfileInCooldown(authStore, id));
 
-      if (profileIds.length > 0 && !isAnyProfileAvailable) {
-        // All profiles for this provider are in cooldown.
-        // For the primary model (i === 0), probe it if the soonest cooldown
-        // expiry is close or already past. This avoids staying on a fallback
-        // model long after the real rate-limit window clears.
-        const now = Date.now();
-        const probeThrottleKey = resolveProbeThrottleKey(candidate.provider, params.agentDir);
-        const shouldProbe = shouldProbePrimaryDuringCooldown({
-          isPrimary: i === 0,
-          hasFallbackCandidates,
-          now,
-          throttleKey: probeThrottleKey,
-          authStore,
-          profileIds,
-        });
-        if (!shouldProbe) {
-          // Skip without attempting
+      if (profileIds.length === 0) {
+        // Check if there are any auth/billing issues in the auth store
+        // Only block "no profile" providers when there are persistent auth issues
+        const hasAuthIssues = Object.values(authStore.usageStats || {}).some(
+          (stats) => stats?.disabledReason === "auth" || stats?.disabledReason === "billing",
+        );
+
+        if (hasAuthIssues) {
+          // There are auth/billing issues elsewhere - don't attempt providers without profiles
           attempts.push({
             provider: candidate.provider,
             model: candidate.model,
-            error: `Provider ${candidate.provider} is in cooldown (all profiles unavailable)`,
-            reason: "rate_limit",
+            error: `No auth profiles configured for provider ${candidate.provider}`,
+            reason: "auth",
           });
           continue;
         }
-        // Primary model probe: attempt it despite cooldown to detect recovery.
-        // If it fails, the error is caught below and we fall through to the
-        // next candidate as usual.
-        lastProbeAttempt.set(probeThrottleKey, now);
-      }
-    }
+        // No auth/billing issues or no profiles anywhere - continue to attempt
+      } else {
+        const isAnyProfileAvailable = profileIds.some((id) => !isProfileInCooldown(authStore, id));
+
+        if (!isAnyProfileAvailable) {
+          // All profiles for this provider are in cooldown.
+          // For the primary model (i === 0), probe it if the soonest cooldown
+          // expiry is close or already past. This avoids staying on a fallback
+          // model long after the real rate-limit window clears.
+          const now = Date.now();
+          const probeThrottleKey = resolveProbeThrottleKey(candidate.provider, params.agentDir);
+          const isPrimary = i === 0;
+
+          const shouldProbe = shouldProbePrimaryDuringCooldown({
+            isPrimary,
+            hasFallbackCandidates,
+            now,
+            throttleKey: probeThrottleKey,
+            authStore,
+            profileIds,
+          });
+
+          // Check the cooldown reason to determine if fallbacks should be attempted
+          const disabledReason = authStore.usageStats?.[profileIds[0]]?.disabledReason;
+          const isPersistentIssue = disabledReason === "auth" || disabledReason === "billing";
+
+          // For persistent issues (auth/billing), skip ALL attempts (primary + fallbacks)
+          // For rate limits, allow fallback attempts but respect normal probe logic for primary
+          if (isPersistentIssue) {
+            attempts.push({
+              provider: candidate.provider,
+              model: candidate.model,
+              error: `Provider ${candidate.provider} has ${disabledReason} issue (skipping all models)`,
+              reason: disabledReason,
+            });
+            continue;
+          }
+
+          // Handle cooldown logic for both primary and fallbacks
+          if (!shouldProbe) {
+            if (isPrimary) {
+              // Primary in cooldown, but probe logic says skip
+              attempts.push({
+                provider: candidate.provider,
+                model: candidate.model,
+                error: `Provider ${candidate.provider} is in cooldown (rate limit)`,
+                reason: "rate_limit",
+              });
+              continue;
+            } else {
+              // Non-primary (fallback) in cooldown
+              // Only allow if there's a specific rate limit reason (model-specific issue)
+              const hasRateLimitReason = disabledReason === "rate_limit";
+              if (!hasRateLimitReason) {
+                // General cooldown without specific reason - skip fallback
+                attempts.push({
+                  provider: candidate.provider,
+                  model: candidate.model,
+                  error: `Provider ${candidate.provider} is in cooldown (all profiles unavailable)`,
+                  reason: "rate_limit",
+                });
+                continue;
+              }
+              // Rate limit with specific disabledReason - allow attempt
+            }
+          }
+
+          if (shouldProbe) {
+            // Primary model probe: attempt it despite cooldown to detect recovery.
+            lastProbeAttempt.set(probeThrottleKey, now);
+          }
+          // For rate limit fallbacks or probed primaries, continue to attempt the model
+        }
+      } // End of else block (when profileIds.length > 0)
+    } // End of authStore check
+
     try {
       const result = await params.run(candidate.provider, candidate.model);
       return {
