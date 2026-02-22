@@ -6,6 +6,7 @@ import { attachChildProcessBridge } from "./child-process-bridge.js";
 
 const CHILD_READY_TIMEOUT_MS = 10_000;
 const CHILD_EXIT_TIMEOUT_MS = 10_000;
+const TEST_TIMEOUT_MS = CHILD_READY_TIMEOUT_MS + CHILD_EXIT_TIMEOUT_MS + 5_000;
 
 function waitForLine(
   stream: NodeJS.ReadableStream,
@@ -68,41 +69,45 @@ describe("attachChildProcessBridge", () => {
     children.length = 0;
   });
 
-  it("forwards SIGTERM to the wrapped child", async () => {
-    const childPath = path.resolve(process.cwd(), "test/fixtures/child-process-bridge/child.js");
+  it(
+    "forwards SIGTERM to the wrapped child",
+    async () => {
+      const childPath = path.resolve(process.cwd(), "test/fixtures/child-process-bridge/child.js");
 
-    const beforeSigterm = new Set(process.listeners("SIGTERM"));
-    const child = spawn(process.execPath, [childPath], {
-      stdio: ["ignore", "pipe", "inherit"],
-      env: process.env,
-    });
-    const { detach } = attachChildProcessBridge(child);
-    detachments.push(detach);
-    children.push(child);
-    const afterSigterm = process.listeners("SIGTERM");
-    const addedSigterm = afterSigterm.find((listener) => !beforeSigterm.has(listener));
-
-    if (!child.stdout) {
-      throw new Error("expected stdout");
-    }
-    const ready = await waitForLine(child.stdout);
-    expect(ready).toBe("ready");
-
-    // Simulate systemd sending SIGTERM to the parent process.
-    if (!addedSigterm) {
-      throw new Error("expected SIGTERM listener");
-    }
-    addedSigterm("SIGTERM");
-
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(
-        () => reject(new Error("timeout waiting for child exit")),
-        CHILD_EXIT_TIMEOUT_MS,
-      );
-      child.once("exit", () => {
-        clearTimeout(timeout);
-        resolve();
+      const beforeSigterm = new Set(process.listeners("SIGTERM"));
+      const child = spawn(process.execPath, [childPath], {
+        stdio: ["ignore", "pipe", "inherit"],
+        env: process.env,
       });
-    });
-  }, 8_000);
+      const { detach } = attachChildProcessBridge(child);
+      detachments.push(detach);
+      children.push(child);
+      const afterSigterm = process.listeners("SIGTERM");
+      const addedSigterm = afterSigterm.find((listener) => !beforeSigterm.has(listener));
+
+      if (!child.stdout) {
+        throw new Error("expected stdout");
+      }
+      const ready = await waitForLine(child.stdout);
+      expect(ready).toBe("ready");
+
+      // Simulate systemd sending SIGTERM to the parent process.
+      if (!addedSigterm) {
+        throw new Error("expected SIGTERM listener");
+      }
+      addedSigterm("SIGTERM");
+
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error("timeout waiting for child exit")),
+          CHILD_EXIT_TIMEOUT_MS,
+        );
+        child.once("exit", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      });
+    },
+    TEST_TIMEOUT_MS,
+  );
 });
