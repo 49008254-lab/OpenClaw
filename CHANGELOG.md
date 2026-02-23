@@ -4,6 +4,10 @@ Docs: https://docs.openclaw.ai
 
 ## Unreleased
 
+### Changes
+
+- Browser/Profiles: add per-profile `executablePath` override so individual profiles can launch a different browser binary independently of the global `browser.executablePath` setting. Useful for mixed-browser setups (e.g. Chrome for one profile, Chromium for another).
+
 ## 2026.2.23 (Unreleased)
 
 ### Changes
