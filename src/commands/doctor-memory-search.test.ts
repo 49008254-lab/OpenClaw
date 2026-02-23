@@ -126,6 +126,38 @@ describe("noteMemorySearchHealth", () => {
     });
     expect(note).not.toHaveBeenCalled();
   });
+
+  it("suggests a valid auth setup command for explicit remote provider without credentials", async () => {
+    resolveMemorySearchConfig.mockReturnValue({
+      provider: "openai",
+      local: {},
+      remote: {},
+    });
+    resolveApiKeyForProvider.mockRejectedValue(new Error("missing api key"));
+
+    await noteMemorySearchHealth(cfg);
+
+    expect(note).toHaveBeenCalledTimes(1);
+    const message = String(note.mock.calls[0]?.[0] ?? "");
+    expect(message).toContain("openclaw configure --section auth");
+    expect(message).not.toContain("openclaw auth add --provider");
+  });
+
+  it("suggests a valid auth setup command in auto mode when no provider credentials are found", async () => {
+    resolveMemorySearchConfig.mockReturnValue({
+      provider: "auto",
+      local: {},
+      remote: {},
+    });
+    resolveApiKeyForProvider.mockRejectedValue(new Error("missing api key"));
+
+    await noteMemorySearchHealth(cfg);
+
+    expect(note).toHaveBeenCalledTimes(1);
+    const message = String(note.mock.calls[0]?.[0] ?? "");
+    expect(message).toContain("openclaw configure --section auth");
+    expect(message).not.toContain("openclaw auth add --provider");
+  });
 });
 
 describe("detectLegacyWorkspaceDirs", () => {
