@@ -2,13 +2,6 @@ import type { OutboundRetryConfig } from "../../../config/types.base.js";
 import { retryAsync } from "../../../infra/retry.js";
 import { log } from "../logger.js";
 
-const DEFAULT_RETRY_CONFIG: OutboundRetryConfig = {
-  attempts: 10,
-  minDelayMs: 1000,
-  maxDelayMs: 60000,
-  jitter: 0.2,
-};
-
 /**
  * Extract error message from various error formats across different LLM providers.
  * Handles:
@@ -173,17 +166,19 @@ export function getRetryConfig(
 
 export async function runWithPromptRetry<T>(
   fn: () => Promise<T>,
-  provider: string,
-  modelId: string,
+  _provider: string,
+  _modelId: string,
   retryConfig?: OutboundRetryConfig,
 ): Promise<T> {
-  // First check for config-based retry, fall back to default
-  const effectiveConfig = retryConfig ?? DEFAULT_RETRY_CONFIG;
+  // If no retry config is provided, run the function without retry logic (default: disabled)
+  if (!retryConfig) {
+    return fn();
+  }
 
-  const attempts = effectiveConfig.attempts ?? DEFAULT_RETRY_CONFIG.attempts!;
-  const minDelayMs = effectiveConfig.minDelayMs ?? DEFAULT_RETRY_CONFIG.minDelayMs!;
-  const maxDelayMs = effectiveConfig.maxDelayMs ?? DEFAULT_RETRY_CONFIG.maxDelayMs!;
-  const jitter = effectiveConfig.jitter ?? DEFAULT_RETRY_CONFIG.jitter!;
+  const attempts = retryConfig.attempts ?? 3;
+  const minDelayMs = retryConfig.minDelayMs ?? 1000;
+  const maxDelayMs = retryConfig.maxDelayMs ?? 60000;
+  const jitter = retryConfig.jitter ?? 0.2;
 
   return retryAsync(fn, {
     attempts,
@@ -194,8 +189,7 @@ export async function runWithPromptRetry<T>(
     retryAfterMs: getRetryAfterMs,
     onRetry: (info) => {
       log.warn(
-        `[prompt-retry] provider=${provider} model=${modelId} ` +
-          `attempt=${info.attempt}/${info.maxAttempts} delay=${info.delayMs}ms`,
+        `[prompt-retry] retry attempt=${info.attempt}/${info.maxAttempts} delay=${info.delayMs}ms`,
       );
     },
   });

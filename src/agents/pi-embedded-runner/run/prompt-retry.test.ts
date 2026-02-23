@@ -138,10 +138,21 @@ describe("prompt-retry", () => {
       expect(mockFn).toHaveBeenCalledTimes(3);
     });
 
-    it("uses default retry config when none provided", async () => {
+    it("skips retry when no config provided (default: disabled)", async () => {
       const mockFn = vi.fn().mockResolvedValue("success");
       const result = await runWithPromptRetry(mockFn, "openai", "gpt-4");
       expect(result).toBe("success");
+      expect(mockFn).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not retry TPM error when no config provided", async () => {
+      const mockFn = vi.fn().mockRejectedValue(new Error("429 TPM limit exceeded"));
+
+      await expect(runWithPromptRetry(mockFn, "openai", "gpt-4")).rejects.toThrow(
+        "429 TPM limit exceeded",
+      );
+
+      // Should only be called once since retry is disabled by default
       expect(mockFn).toHaveBeenCalledTimes(1);
     });
   });
