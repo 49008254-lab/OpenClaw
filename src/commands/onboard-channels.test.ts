@@ -230,6 +230,9 @@ describe("setupChannels", () => {
       if (message.includes("Nostr relay URLs")) {
         return "wss://relay.damus.io, wss://relay.primal.net";
       }
+      if (message.includes("Your sender pubkey")) {
+        return "";
+      }
       throw new Error(`unexpected text prompt: ${message}`);
     }) as unknown as WizardPrompter["text"];
 

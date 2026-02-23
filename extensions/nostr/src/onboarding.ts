@@ -296,7 +296,7 @@ export const nostrOnboardingAdapter: ChannelOnboardingAdapter = {
 
     const providedPrivateKey = String(
       await prompter.text({
-        message: "OpenClaw bot private key (hex or nsec) — leave blank to generate now",
+        message: "Nostr private key (hex or nsec) — leave blank to generate now",
         initialValue: resolved.privateKey || "",
         validate: () => undefined,
       }),
