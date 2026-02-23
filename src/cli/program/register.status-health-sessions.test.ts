@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 const statusCommand = vi.fn();
 const healthCommand = vi.fn();
 const sessionsCommand = vi.fn();
+const sessionResetCommand = vi.fn();
 const setVerbose = vi.fn();
 
 const runtime = {
@@ -22,6 +23,9 @@ vi.mock("../../commands/health.js", () => ({
 
 vi.mock("../../commands/sessions.js", () => ({
   sessionsCommand,
+}));
+vi.mock("../../commands/session-reset.js", () => ({
+  sessionResetCommand,
 }));
 
 vi.mock("../../globals.js", () => ({
@@ -50,6 +54,7 @@ describe("registerStatusHealthSessionsCommands", () => {
     statusCommand.mockResolvedValue(undefined);
     healthCommand.mockResolvedValue(undefined);
     sessionsCommand.mockResolvedValue(undefined);
+    sessionResetCommand.mockResolvedValue(undefined);
   });
 
   it("runs status command with timeout and debug-derived verbose", async () => {
@@ -129,6 +134,19 @@ describe("registerStatusHealthSessionsCommands", () => {
         json: true,
         store: "/tmp/sessions.json",
         active: "120",
+      }),
+      runtime,
+    );
+  });
+
+  it("runs session reset with positional key and options", async () => {
+    await runCli(["session", "reset", "agent:main:main", "--reason", "reset", "--json"]);
+
+    expect(sessionResetCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "agent:main:main",
+        reason: "reset",
+        json: true,
       }),
       runtime,
     );
