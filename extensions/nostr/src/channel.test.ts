@@ -5,6 +5,7 @@ import {
   resolveNostrTimestampMs,
   nostrPlugin,
 } from "./channel.js";
+import { resolveNostrAccount } from "./types.js";
 
 describe("nostrPlugin", () => {
   describe("meta", () => {
@@ -206,6 +207,32 @@ describe("nostrPlugin", () => {
       };
       const policy = nostrPlugin.security?.resolveDmPolicy?.({ account } as never);
       expect(policy?.policy).toBe("pairing");
+    });
+
+    it("targets legacy account key paths when accountId is canonicalized", () => {
+      const legacyAccountId = "Work Bot";
+      const legacyPrivateKey = "1111111111111111111111111111111111111111111111111111111111111111";
+      const cfg = {
+        channels: {
+          nostr: {
+            accounts: {
+              [legacyAccountId]: {
+                privateKey: legacyPrivateKey,
+              },
+            },
+          },
+        },
+      };
+
+      const account = resolveNostrAccount({
+        cfg,
+        accountId: legacyAccountId,
+      });
+
+      const policy = nostrPlugin.security?.resolveDmPolicy?.({ cfg, account } as never);
+      expect(account.accountId).toBe("work-bot");
+      expect(policy?.policyPath).toBe("channels.nostr.accounts.Work Bot.dmPolicy");
+      expect(policy?.allowFromPath).toBe("channels.nostr.accounts.Work Bot.allowFrom");
     });
   });
 

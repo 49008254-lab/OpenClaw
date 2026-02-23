@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { listNostrAccountIds, resolveDefaultNostrAccountId, resolveNostrAccount } from "./types.js";
+import {
+  listNostrAccountIds,
+  resolveDefaultNostrAccountId,
+  resolveNostrAccount,
+  resolveNostrAccountConfigKey,
+} from "./types.js";
 
 const TEST_PRIVATE_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ALT_PRIVATE_KEY = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -271,5 +276,23 @@ describe("resolveNostrAccount", () => {
       dmPolicy: "allowlist",
       allowFrom: ["pubkey1", "pubkey2"],
     });
+  });
+});
+
+describe("resolveNostrAccountConfigKey", () => {
+  it("matches configured account key with non-canonical account id", () => {
+    const cfg = {
+      channels: {
+        nostr: {
+          accounts: {
+            "Work Bot": {
+              privateKey: ALT_PRIVATE_KEY,
+            },
+          },
+        },
+      },
+    };
+
+    expect(resolveNostrAccountConfigKey(cfg, "work bot")).toBe("Work Bot");
   });
 });

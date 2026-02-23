@@ -30,6 +30,7 @@ import {
 import {
   listNostrAccountIds,
   resolveDefaultNostrAccountId,
+  resolveNostrAccountConfigKey,
   resolveNostrAccount,
   type ResolvedNostrAccount,
 } from "./types.js";
@@ -626,9 +627,9 @@ export const nostrPlugin: ChannelPlugin<ResolvedNostrAccount> = {
       );
       const hasAllowFrom = configuredAllowFrom.length > 0;
       const inferredPolicy = hasWildcardAllowFrom ? "open" : hasAllowFrom ? "allowlist" : "pairing";
-      const hasAccountScopedConfig = Boolean(cfg?.channels?.nostr?.accounts?.[account.accountId]);
-      const basePath = hasAccountScopedConfig
-        ? `channels.nostr.accounts.${account.accountId}.`
+      const configuredAccountId = resolveNostrAccountConfigKey(cfg, account.accountId);
+      const basePath = configuredAccountId
+        ? `channels.nostr.accounts.${configuredAccountId}.`
         : "channels.nostr.";
 
       return {

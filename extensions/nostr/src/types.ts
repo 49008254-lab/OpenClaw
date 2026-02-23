@@ -40,8 +40,8 @@ function isValidNostrPrivateKey(privateKey: string): boolean {
   }
 }
 
-function getNostrChannelConfig(cfg: OpenClawConfig): NostrChannelConfig | undefined {
-  const channel = (cfg.channels as Record<string, unknown> | undefined)?.nostr;
+function getNostrChannelConfig(cfg: OpenClawConfig | undefined): NostrChannelConfig | undefined {
+  const channel = (cfg?.channels as Record<string, unknown> | undefined)?.nostr;
   if (!channel || typeof channel !== "object" || Array.isArray(channel)) {
     return undefined;
   }
@@ -56,13 +56,27 @@ function resolveAccountConfig(
   if (!accounts || typeof accounts !== "object") {
     return undefined;
   }
-  const direct = accounts[accountId];
-  if (direct) {
-    return direct;
+  const matchedAccountId = resolveNostrAccountConfigKeyFromChannelConfig(channelCfg, accountId);
+  return accounts[matchedAccountId ?? accountId];
+}
+
+function resolveNostrAccountConfigKeyFromChannelConfig(
+  channelCfg: NostrChannelConfig | undefined,
+  accountId: string,
+): string | undefined {
+  const accounts = channelCfg?.accounts;
+  if (!accounts || typeof accounts !== "object") {
+    return undefined;
   }
   const normalized = normalizeAccountId(accountId);
-  const matchKey = Object.keys(accounts).find((key) => normalizeAccountId(key) === normalized);
-  return matchKey ? accounts[matchKey] : undefined;
+  return Object.keys(accounts).find((key) => normalizeAccountId(key) === normalized);
+}
+
+export function resolveNostrAccountConfigKey(
+  cfg: OpenClawConfig | undefined,
+  accountId: string,
+): string | undefined {
+  return resolveNostrAccountConfigKeyFromChannelConfig(getNostrChannelConfig(cfg), accountId);
 }
 
 function mergeNostrAccountConfig(
