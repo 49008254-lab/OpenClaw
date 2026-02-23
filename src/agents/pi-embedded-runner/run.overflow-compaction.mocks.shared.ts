@@ -37,6 +37,7 @@ vi.mock("../auth-profiles.js", () => ({
   markAuthProfileFailure: vi.fn(async () => {}),
   markAuthProfileGood: vi.fn(async () => {}),
   markAuthProfileUsed: vi.fn(async () => {}),
+  resolveProfilesUnavailableReason: vi.fn(() => null),
 }));
 
 vi.mock("../usage.js", () => ({
@@ -67,6 +68,7 @@ vi.mock("../workspace-run.js", () => ({
 vi.mock("../pi-embedded-helpers.js", () => ({
   formatBillingErrorMessage: vi.fn(() => ""),
   classifyFailoverReason: vi.fn(() => null),
+  extractRetryAfterHintMs: vi.fn(() => undefined),
   formatAssistantErrorText: vi.fn(() => ""),
   isAuthAssistantError: vi.fn(() => false),
   isBillingAssistantError: vi.fn(() => false),
@@ -77,6 +79,7 @@ vi.mock("../pi-embedded-helpers.js", () => ({
   }),
   isFailoverAssistantError: vi.fn(() => false),
   isFailoverErrorMessage: vi.fn(() => false),
+  isRetryableCompletionError: vi.fn(() => false),
   parseImageSizeError: vi.fn(() => null),
   parseImageDimensionError: vi.fn(() => null),
   isRateLimitAssistantError: vi.fn(() => false),
@@ -195,4 +198,9 @@ vi.mock("./utils.js", () => ({
     }
     return String(err);
   }),
+}));
+
+vi.mock("../../utils.js", () => ({
+  resolveUserPath: vi.fn((p: string) => p),
+  sleep: vi.fn(async () => {}),
 }));
