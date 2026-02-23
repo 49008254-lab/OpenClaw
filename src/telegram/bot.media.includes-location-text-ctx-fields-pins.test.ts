@@ -10,7 +10,7 @@ beforeAll(async () => {
   replySpy = (replyModule as unknown as { __replySpy: ReturnType<typeof vi.fn> }).__replySpy;
 
   onSpy.mockClear();
-  createTelegramBot({ token: "tok" });
+  void createTelegramBot({ token: "tok" });
   const registeredHandler = onSpy.mock.calls.find((call) => call[0] === "message")?.[1] as (
     ctx: Record<string, unknown>,
   ) => Promise<void>;
