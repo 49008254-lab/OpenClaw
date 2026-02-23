@@ -44,6 +44,7 @@ export type AuthChoice =
   | "copilot-proxy"
   | "qwen-portal"
   | "xai-api-key"
+  | "meganova-api-key"
   | "mistral-api-key"
   | "volcengine-api-key"
   | "byteplus-api-key"
@@ -71,6 +72,7 @@ export type AuthChoiceGroupId =
   | "mistral"
   | "qwen"
   | "together"
+  | "meganova"
   | "huggingface"
   | "qianfan"
   | "xai"
@@ -122,6 +124,7 @@ export type OnboardOptions = {
   syntheticApiKey?: string;
   veniceApiKey?: string;
   togetherApiKey?: string;
+  meganovaApiKey?: string;
   huggingfaceApiKey?: string;
   opencodeZenApiKey?: string;
   xaiApiKey?: string;

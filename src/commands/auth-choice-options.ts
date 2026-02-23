@@ -149,6 +149,12 @@ const AUTH_CHOICE_GROUP_DEFS: {
     choices: ["together-api-key"],
   },
   {
+    value: "meganova",
+    label: "MegaNova AI",
+    hint: "API key (15+ models)",
+    choices: ["meganova-api-key"],
+  },
+  {
     value: "huggingface",
     label: "Hugging Face",
     hint: "Inference API (HF token)",
@@ -242,6 +248,11 @@ const BASE_AUTH_CHOICE_OPTIONS: ReadonlyArray<AuthChoiceOption> = [
     value: "together-api-key",
     label: "Together AI API key",
     hint: "Access to Llama, DeepSeek, Qwen, and more open models",
+  },
+  {
+    value: "meganova-api-key",
+    label: "MegaNova AI API key",
+    hint: "15+ models — GLM, DeepSeek, Kimi, Llama, Qwen, and more",
   },
   {
     value: "huggingface-api-key",
