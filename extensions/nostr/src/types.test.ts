@@ -295,4 +295,20 @@ describe("resolveNostrAccountConfigKey", () => {
 
     expect(resolveNostrAccountConfigKey(cfg, "work bot")).toBe("Work Bot");
   });
+
+  it("normalizes account ids with extra whitespace", () => {
+    const cfg = {
+      channels: {
+        nostr: {
+          accounts: {
+            "My Bot": {
+              privateKey: ALT_PRIVATE_KEY,
+            },
+          },
+        },
+      },
+    };
+
+    expect(resolveNostrAccountConfigKey(cfg, "  MY   BOT  ")).toBe("My Bot");
+  });
 });
