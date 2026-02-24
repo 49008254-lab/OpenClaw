@@ -1,5 +1,6 @@
 import { loadConfig } from "../config/config.js";
 import { callGateway } from "../gateway/call.js";
+import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { defaultRuntime } from "../runtime.js";
 import { type DeliveryContext, normalizeDeliveryContext } from "../utils/delivery-context.js";
@@ -84,6 +85,7 @@ function persistSubagentRuns() {
 
 const resumedRuns = new Set<string>();
 const endedHookInFlightRunIds = new Set<string>();
+const internalHookEmittedRunIds = new Set<string>();
 
 function suppressAnnounceForSteerRestart(entry?: SubagentRunRecord) {
   return entry?.suppressAnnounceReason === "steer-restart";
@@ -127,6 +129,80 @@ async function emitSubagentEndedHookForRun(params: {
   });
 }
 
+function resolveInternalSubagentAction(params: {
+  outcome: SubagentRunOutcome;
+  reason: SubagentLifecycleEndedReason;
+}): "complete" | "error" | "timeout" | "killed" {
+  if (params.reason === SUBAGENT_ENDED_REASON_KILLED) {
+    return "killed";
+  }
+  if (params.outcome.status === "error") {
+    return "error";
+  }
+  if (params.outcome.status === "timeout") {
+    return "timeout";
+  }
+  return "complete";
+}
+
+function resolveInternalSubagentRuntimeMs(entry: SubagentRunRecord): number | undefined {
+  if (
+    typeof entry.startedAt === "number" &&
+    Number.isFinite(entry.startedAt) &&
+    typeof entry.endedAt === "number" &&
+    Number.isFinite(entry.endedAt)
+  ) {
+    const runtimeMs = Math.max(0, Math.trunc(entry.endedAt - entry.startedAt));
+    return runtimeMs;
+  }
+  return undefined;
+}
+
+async function emitSubagentInternalHookOnce(params: {
+  entry: SubagentRunRecord;
+  reason: SubagentLifecycleEndedReason;
+  outcome: SubagentRunOutcome;
+}) {
+  const runId = params.entry.runId.trim();
+  if (!runId) {
+    return false;
+  }
+  if (internalHookEmittedRunIds.has(runId)) {
+    return false;
+  }
+  internalHookEmittedRunIds.add(runId);
+  try {
+    const action = resolveInternalSubagentAction({
+      outcome: params.outcome,
+      reason: params.reason,
+    });
+    const runtimeMs = resolveInternalSubagentRuntimeMs(params.entry);
+    const error =
+      params.outcome.status === "error" ? (params.outcome.error ?? undefined) : undefined;
+    await triggerInternalHook(
+      createInternalHookEvent("subagent", action, params.entry.requesterSessionKey, {
+        childSessionKey: params.entry.childSessionKey,
+        requesterSessionKey: params.entry.requesterSessionKey,
+        runId: params.entry.runId,
+        label: params.entry.label,
+        task: params.entry.task,
+        outcome: {
+          status: params.outcome.status,
+          ...(error ? { error } : {}),
+        },
+        reason: params.reason,
+        startedAt: params.entry.startedAt,
+        endedAt: params.entry.endedAt,
+        ...(runtimeMs != null ? { runtimeMs } : {}),
+      }),
+    );
+    return true;
+  } catch {
+    internalHookEmittedRunIds.delete(runId);
+    return false;
+  }
+}
+
 async function completeSubagentRun(params: {
   runId: string;
   endedAt?: number;
@@ -161,6 +237,13 @@ async function completeSubagentRun(params: {
   }
 
   const suppressedForSteerRestart = suppressAnnounceForSteerRestart(entry);
+  if (!suppressedForSteerRestart) {
+    await emitSubagentInternalHookOnce({
+      entry,
+      reason: params.reason,
+      outcome: params.outcome,
+    });
+  }
   const shouldEmitEndedHook =
     !suppressedForSteerRestart &&
     shouldEmitEndedHookForRun({
@@ -345,6 +428,7 @@ async function sweepSubagentRuns() {
       continue;
     }
     subagentRuns.delete(runId);
+    internalHookEmittedRunIds.delete(runId);
     mutated = true;
     try {
       await callGateway({
@@ -515,6 +599,7 @@ function completeCleanupBookkeeping(params: {
 }) {
   if (params.cleanup === "delete") {
     subagentRuns.delete(params.runId);
+    internalHookEmittedRunIds.delete(params.runId);
     persistSubagentRuns();
     retryDeferredCompletedAnnounces(params.runId);
     return;
@@ -629,6 +714,7 @@ export function replaceSubagentRunAfterSteer(params: {
   if (previousRunId !== nextRunId) {
     subagentRuns.delete(previousRunId);
     resumedRuns.delete(previousRunId);
+    internalHookEmittedRunIds.delete(previousRunId);
   }
 
   const now = Date.now();
@@ -788,6 +874,7 @@ export function resetSubagentRegistryForTests(opts?: { persist?: boolean }) {
   subagentRuns.clear();
   resumedRuns.clear();
   endedHookInFlightRunIds.clear();
+  internalHookEmittedRunIds.clear();
   resetAnnounceQueuesForTests();
   stopSweeper();
   restoreAttempted = false;
@@ -808,6 +895,7 @@ export function addSubagentRunForTests(entry: SubagentRunRecord) {
 export function releaseSubagentRun(runId: string) {
   const didDelete = subagentRuns.delete(runId);
   if (didDelete) {
+    internalHookEmittedRunIds.delete(runId);
     persistSubagentRuns();
   }
   if (subagentRuns.size === 0) {
@@ -894,6 +982,13 @@ export function markSubagentRunTerminated(params: {
   if (updated > 0) {
     persistSubagentRuns();
     for (const entry of entriesByChildSessionKey.values()) {
+      void emitSubagentInternalHookOnce({
+        entry,
+        reason: SUBAGENT_ENDED_REASON_KILLED,
+        outcome: { status: "error", error: reason },
+      }).catch(() => {
+        // Internal hook failures should not break termination flow.
+      });
       void emitSubagentEndedHookOnce({
         entry,
         reason: SUBAGENT_ENDED_REASON_KILLED,
