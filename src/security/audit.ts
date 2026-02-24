@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import { isIP } from "node:net";
+import path from "node:path";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox.js";
 import { execDockerRaw } from "../agents/sandbox/docker.js";
 import { resolveBrowserConfig, resolveProfile } from "../browser/config.js";
@@ -9,12 +11,15 @@ import type { OpenClawConfig } from "../config/config.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveGatewayAuth } from "../gateway/auth.js";
 import { buildGatewayConnectionDetails } from "../gateway/call.js";
+import { CLI_DEFAULT_OPERATOR_SCOPES } from "../gateway/method-scopes.js";
 import { resolveGatewayProbeAuth } from "../gateway/probe-auth.js";
 import { probeGateway } from "../gateway/probe.js";
+import { loadTokenStore } from "../gateway/token-store.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
 } from "../infra/exec-safe-bin-runtime-policy.js";
+import { loadOpenClawPlugins } from "../plugins/loader.js";
 import { collectChannelSecurityFindings } from "./audit-channel.js";
 import {
   collectAttackSurfaceSummaryFindings,
@@ -44,8 +49,11 @@ import {
   formatPermissionRemediation,
   inspectPathPermissions,
 } from "./audit-fs.js";
+import { loadConfigIntegrityStore, resolveIntegrityStorePath } from "./config-integrity-store.js";
+import { verifyAllIntegrity } from "./config-integrity.js";
 import { collectEnabledInsecureOrDangerousFlags } from "./dangerous-config-flags.js";
 import { DEFAULT_GATEWAY_HTTP_TOOL_DENY } from "./dangerous-tools.js";
+import { keychainAvailable } from "./vault/keychain.js";
 import type { ExecFn } from "./windows-acl.js";
 
 export type SecurityAuditSeverity = "info" | "warn" | "critical";
@@ -576,6 +584,105 @@ function isStrictLoopbackTrustedProxyEntry(entry: string): boolean {
   return false;
 }
 
+function collectScopedTokenFindings(params: {
+  cfg: OpenClawConfig;
+  stateDir: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  execIcacls?: ExecFn;
+}): SecurityAuditFinding[] {
+  const findings: SecurityAuditFinding[] = [];
+  const scopedCfg = params.cfg.gateway?.auth?.scopedTokens;
+
+  if (!scopedCfg?.enabled) {
+    findings.push({
+      checkId: "gateway.auth.scoped_tokens_disabled",
+      severity: "info",
+      title: "Scoped tokens are not enabled",
+      detail:
+        "Scoped token authentication is available but not enabled. " +
+        "All gateway access uses static shared secrets.",
+    });
+    return findings;
+  }
+
+  const allowLegacy = scopedCfg.allowLegacyStaticTokens !== false;
+  if (allowLegacy) {
+    findings.push({
+      checkId: "gateway.auth.legacy_static_tokens_allowed",
+      severity: "warn",
+      title: "Legacy static tokens still permitted",
+      detail:
+        "Scoped tokens are enabled but legacy static tokens are also allowed. " +
+        "A stolen static token grants full operator access with no expiry.",
+      remediation:
+        "Set gateway.auth.scopedTokens.allowLegacyStaticTokens to false after migrating all clients to scoped tokens.",
+    });
+  }
+
+  const defaultTtl = scopedCfg.defaultTtlSeconds ?? 86_400;
+  const sevenDays = 7 * 24 * 60 * 60;
+  if (defaultTtl > sevenDays) {
+    findings.push({
+      checkId: "gateway.auth.scoped_token_long_ttl",
+      severity: "warn",
+      title: "Default scoped token TTL exceeds 7 days",
+      detail: `gateway.auth.scopedTokens.defaultTtlSeconds is ${defaultTtl}s (${Math.round(defaultTtl / 86_400)}d). Long-lived tokens increase exposure if stolen.`,
+      remediation: "Reduce defaultTtlSeconds to 86400 (24h) or less and rotate tokens regularly.",
+    });
+  }
+
+  // Check for tokens with all operator scopes (effectively admin)
+  try {
+    const store = loadTokenStore(params.stateDir);
+    const allScopesSet = new Set(CLI_DEFAULT_OPERATOR_SCOPES);
+    for (const meta of Object.values(store.tokens)) {
+      if (meta.revokedAt) {
+        continue;
+      }
+      const tokenScopes = new Set(meta.scopes);
+      const hasAll = [...allScopesSet].every((s) => tokenScopes.has(s));
+      if (hasAll) {
+        findings.push({
+          checkId: "gateway.auth.scoped_token_all_scopes",
+          severity: "warn",
+          title: `Scoped token "${meta.subject}" has all operator scopes`,
+          detail: `Token ${meta.jti} (subject: ${meta.subject}) carries all operator scopes, making it effectively an admin token.`,
+          remediation:
+            "Create tokens with minimal required scopes (e.g. operator.read for read-only access).",
+        });
+      }
+    }
+  } catch {
+    // Token store unreadable; skip
+  }
+
+  // Check signing key permissions
+  const signingKeyPath =
+    scopedCfg.signingKeyPath ?? path.join(params.stateDir, "identity", "token-signing.key");
+  try {
+    if (fs.existsSync(signingKeyPath)) {
+      const stat = fs.statSync(signingKeyPath);
+      const mode = stat.mode & 0o777;
+      const groupReadable = (mode & 0o040) !== 0;
+      const worldReadable = (mode & 0o004) !== 0;
+      if (groupReadable || worldReadable) {
+        findings.push({
+          checkId: "gateway.auth.signing_key_permissions",
+          severity: "critical",
+          title: "Signing key file is readable by others",
+          detail: `${signingKeyPath} has mode ${mode.toString(8)}. Other users can read the signing key and forge tokens.`,
+          remediation: `chmod 600 ${signingKeyPath}`,
+        });
+      }
+    }
+  } catch {
+    // Skip if file can't be stat'd
+  }
+
+  return findings;
+}
+
 function collectBrowserControlFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -797,6 +904,277 @@ function collectExecRuntimeFindings(cfg: OpenClawConfig): SecurityAuditFinding[]
   return findings;
 }
 
+async function collectVaultFindings(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): Promise<SecurityAuditFinding[]> {
+  const findings: SecurityAuditFinding[] = [];
+  const vaultCfg = cfg.security?.vault;
+
+  if (vaultCfg?.enabled === false) {
+    findings.push({
+      checkId: "credentials.vault_disabled",
+      severity: "warn",
+      title: "Credential vault explicitly disabled",
+      detail:
+        "vault.enabled is set to false. Credentials are stored in plaintext on disk, " +
+        "making them vulnerable to theft via malware or unauthorized device access.",
+      remediation:
+        "Set vault.enabled to true (or remove the setting to use the default) so credentials are encrypted at rest.",
+    });
+    return findings;
+  }
+
+  const isKeychainAvailable = await keychainAvailable().catch(() => false);
+
+  if (
+    isKeychainAvailable &&
+    vaultCfg?.backend !== "keychain" &&
+    vaultCfg?.backend !== "auto" &&
+    vaultCfg?.backend !== undefined
+  ) {
+    findings.push({
+      checkId: "credentials.vault_available_but_unencrypted",
+      severity: "warn",
+      title: "OS keychain available but vault not using it",
+      detail:
+        "The OS keychain is available but the vault backend is not set to keychain or auto. " +
+        "Credentials may be stored with weaker passphrase-derived encryption instead of hardware-backed keychain storage.",
+      remediation:
+        'Set vault.backend to "auto" (default) or "keychain" to use the OS keychain for key storage.',
+    });
+  }
+
+  const passphraseEnv = env.OPENCLAW_VAULT_PASSPHRASE?.trim();
+  if (passphraseEnv) {
+    findings.push({
+      checkId: "credentials.vault_passphrase_env",
+      severity: "info",
+      title: "Vault using environment variable passphrase",
+      detail:
+        "OPENCLAW_VAULT_PASSPHRASE is set. This is less secure than OS keychain storage " +
+        "but acceptable for headless/CI environments.",
+    });
+  }
+
+  return findings;
+}
+
+function collectMessageRateLimitFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
+  const findings: SecurityAuditFinding[] = [];
+  const rlCfg = cfg.security?.messageRateLimit;
+
+  if (rlCfg?.enabled === false) {
+    findings.push({
+      checkId: "security.message_rate_limit_disabled",
+      severity: "warn",
+      title: "Message rate limiting is disabled",
+      detail:
+        "security.messageRateLimit.enabled is explicitly set to false. " +
+        "Per-sender rate limiting will not protect against message flooding or API credit burn.",
+      remediation:
+        "Set security.messageRateLimit.enabled to true (or remove the setting to use the default).",
+    });
+  }
+
+  const burstLimit = rlCfg?.burstLimit;
+  if (typeof burstLimit === "number" && burstLimit > 10) {
+    findings.push({
+      checkId: "security.message_rate_limit_high_burst",
+      severity: "info",
+      title: "Message rate limit burst threshold is high",
+      detail: `security.messageRateLimit.burstLimit is ${burstLimit} (>10 messages per 10 s window).`,
+    });
+  }
+
+  const exemptChannels = rlCfg?.exemptChannels;
+  if (Array.isArray(exemptChannels) && exemptChannels.length > 0) {
+    const knownChannels = [
+      "whatsapp",
+      "telegram",
+      "discord",
+      "slack",
+      "signal",
+      "imessage",
+      "webchat",
+    ];
+    const allExempt = knownChannels.every((ch) => exemptChannels.includes(ch));
+    if (allExempt) {
+      findings.push({
+        checkId: "security.message_rate_limit_exempt_all",
+        severity: "warn",
+        title: "All channels exempted from message rate limiting",
+        detail:
+          "security.messageRateLimit.exemptChannels includes all known channels; " +
+          "rate limiting is effectively bypassed.",
+        remediation: "Remove channels from the exempt list to re-enable rate limiting.",
+      });
+    }
+  }
+
+  const costCfg = cfg.security?.costBudget;
+  if (!costCfg?.enabled) {
+    findings.push({
+      checkId: "security.cost_budget_disabled",
+      severity: "info",
+      title: "Cost budgets are not enabled",
+      detail:
+        "security.costBudget is not enabled. Per-sender daily cost budgets provide an additional " +
+        "guardrail against runaway API spend.",
+    });
+  }
+
+  return findings;
+}
+
+function collectConfigIntegrityFindings(params: {
+  cfg: OpenClawConfig;
+  stateDir: string;
+}): SecurityAuditFinding[] {
+  const findings: SecurityAuditFinding[] = [];
+  const integrityCfg = params.cfg.security?.configIntegrity;
+
+  if (integrityCfg?.enabled === false) {
+    findings.push({
+      checkId: "config.integrity_disabled",
+      severity: "warn",
+      title: "Config integrity verification disabled",
+      detail:
+        "security.configIntegrity.enabled is false. Unauthorized or accidental config modifications will not be detected.",
+      remediation:
+        "Set security.configIntegrity.enabled to true (or remove the setting to use the default).",
+    });
+    return findings;
+  }
+
+  // Check store file permissions
+  try {
+    const storePath = resolveIntegrityStorePath(params.stateDir);
+    if (fs.existsSync(storePath)) {
+      const stat = fs.statSync(storePath);
+      const mode = stat.mode & 0o777;
+      const groupWritable = (mode & 0o020) !== 0;
+      const worldWritable = (mode & 0o002) !== 0;
+      if (groupWritable || worldWritable) {
+        findings.push({
+          checkId: "config.integrity_store_permissions",
+          severity: "critical",
+          title: "Integrity store file has unsafe permissions",
+          detail: `${storePath} is writable by group or others (mode ${mode.toString(8)}). An attacker could replace stored hashes to hide config tampering.`,
+          remediation: `chmod 600 ${storePath}`,
+        });
+      }
+    }
+  } catch {
+    // Skip permissions check if file doesn't exist or can't be read
+  }
+
+  // Verify all tracked files
+  try {
+    const store = loadConfigIntegrityStore(params.stateDir);
+    const results = verifyAllIntegrity(store, params.stateDir);
+
+    for (const [file, result] of results) {
+      if (result.status === "tampered") {
+        findings.push({
+          checkId: "config.integrity_tampered",
+          severity: "critical",
+          title: `Config integrity check failed: ${file}`,
+          detail: `File hash mismatch for ${file}: expected ${result.expectedHash}, got ${result.actualHash}. The file may have been modified outside of OpenClaw.`,
+          remediation:
+            'If the change was intentional, run "openclaw security integrity update" to accept the new hash.',
+        });
+      } else if (result.status === "missing-baseline") {
+        findings.push({
+          checkId: "config.integrity_missing_baseline",
+          severity: "warn",
+          title: `No integrity baseline for ${file}`,
+          detail: `Config file ${file} exists but has no stored integrity hash. Initial baseline will be created on next gateway startup.`,
+          remediation: 'Run "openclaw security integrity update" to create the initial baseline.',
+        });
+      }
+    }
+
+    // Check for stale hashes (>30 days since last update)
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    for (const [file, entry] of Object.entries(store.entries)) {
+      if (now - entry.updatedAt > thirtyDaysMs) {
+        findings.push({
+          checkId: "config.integrity_stale",
+          severity: "info",
+          title: `Integrity hash is stale: ${file}`,
+          detail: `Hash for ${file} hasn't been updated in over 30 days (last updated by ${entry.updatedBy}). This may indicate a missed integrity update.`,
+        });
+      }
+    }
+  } catch {
+    // Skip integrity checks if store can't be loaded
+  }
+
+  return findings;
+}
+
+function collectPluginCapabilityFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
+  const findings: SecurityAuditFinding[] = [];
+  const capCfg = cfg.security?.pluginCapabilities;
+  const enforcementMode = capCfg?.enforcement ?? "warn";
+
+  if (enforcementMode === "off") {
+    findings.push({
+      checkId: "plugins.enforcement_off",
+      severity: "warn",
+      title: "Plugin capability enforcement disabled",
+      detail:
+        'security.pluginCapabilities.enforcement is "off". Plugin capability manifests are not enforced.',
+      remediation:
+        'Set security.pluginCapabilities.enforcement to "warn" or "enforce" to enable capability checks.',
+    });
+  }
+
+  // Load the plugin registry in validate-only mode to inspect manifests
+  let registry: ReturnType<typeof loadOpenClawPlugins> | null = null;
+  try {
+    registry = loadOpenClawPlugins({ config: cfg, mode: "validate", cache: true });
+  } catch {
+    return findings;
+  }
+
+  for (const plugin of registry.plugins) {
+    if (plugin.status !== "loaded" && plugin.status !== "disabled") {
+      continue;
+    }
+    if (plugin.status === "disabled") {
+      continue;
+    }
+
+    if (!plugin.capabilityEnforcer) {
+      findings.push({
+        checkId: "plugins.no_manifest",
+        severity: "warn",
+        title: `Plugin "${plugin.id}" has no capability manifest`,
+        detail: `Plugin ${plugin.id} (${plugin.source}) loaded without a capability manifest. Its capabilities are unchecked.`,
+        remediation: `Add an openclaw-manifest.json to the plugin directory declaring its capabilities.`,
+      });
+    }
+
+    // Check for runtime command capabilities
+    if (plugin.capabilityEnforcer) {
+      const violations = plugin.capabilityEnforcer.getViolations();
+      if (violations.length > 0) {
+        findings.push({
+          checkId: "plugins.capability_violations",
+          severity: "critical",
+          title: `Plugin "${plugin.id}" has capability violations`,
+          detail: `${violations.length} capability violation(s) recorded for plugin ${plugin.id}: ${violations.map((v) => v.message).join("; ")}`,
+        });
+      }
+    }
+  }
+
+  return findings;
+}
+
 async function maybeProbeGateway(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -848,8 +1226,10 @@ export async function runSecurityAudit(opts: SecurityAuditOptions): Promise<Secu
 
   findings.push(...collectAttackSurfaceSummaryFindings(cfg));
   findings.push(...collectSyncedFolderFindings({ stateDir, configPath }));
+  findings.push(...collectMessageRateLimitFindings(cfg));
 
   findings.push(...collectGatewayConfigFindings(cfg, env));
+  findings.push(...collectScopedTokenFindings({ cfg, stateDir, env, platform, execIcacls }));
   findings.push(...collectBrowserControlFindings(cfg, env));
   findings.push(...collectLoggingFindings(cfg));
   findings.push(...collectElevatedFindings(cfg));
@@ -866,6 +1246,9 @@ export async function runSecurityAudit(opts: SecurityAuditOptions): Promise<Secu
   findings.push(...collectModelHygieneFindings(cfg));
   findings.push(...collectSmallModelRiskFindings({ cfg, env }));
   findings.push(...collectExposureMatrixFindings(cfg));
+  findings.push(...(await collectVaultFindings(cfg, env)));
+  findings.push(...collectConfigIntegrityFindings({ cfg, stateDir }));
+  findings.push(...collectPluginCapabilityFindings(cfg));
 
   const configSnapshot =
     opts.includeFilesystem !== false
