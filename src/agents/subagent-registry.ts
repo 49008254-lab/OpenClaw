@@ -85,7 +85,7 @@ function persistSubagentRuns() {
 
 const resumedRuns = new Set<string>();
 const endedHookInFlightRunIds = new Set<string>();
-const internalHookEmittedRunIds = new Set<string>();
+const internalHookInFlightRunIds = new Set<string>();
 
 function suppressAnnounceForSteerRestart(entry?: SubagentRunRecord) {
   return entry?.suppressAnnounceReason === "steer-restart";
@@ -167,10 +167,13 @@ async function emitSubagentInternalHookOnce(params: {
   if (!runId) {
     return false;
   }
-  if (internalHookEmittedRunIds.has(runId)) {
+  if (params.entry.internalHookEmittedAt) {
     return false;
   }
-  internalHookEmittedRunIds.add(runId);
+  if (internalHookInFlightRunIds.has(runId)) {
+    return false;
+  }
+  internalHookInFlightRunIds.add(runId);
   try {
     const action = resolveInternalSubagentAction({
       outcome: params.outcome,
@@ -196,10 +199,13 @@ async function emitSubagentInternalHookOnce(params: {
         ...(runtimeMs != null ? { runtimeMs } : {}),
       }),
     );
+    params.entry.internalHookEmittedAt = Date.now();
+    persistSubagentRuns();
     return true;
   } catch {
-    internalHookEmittedRunIds.delete(runId);
     return false;
+  } finally {
+    internalHookInFlightRunIds.delete(runId);
   }
 }
 
@@ -428,7 +434,6 @@ async function sweepSubagentRuns() {
       continue;
     }
     subagentRuns.delete(runId);
-    internalHookEmittedRunIds.delete(runId);
     mutated = true;
     try {
       await callGateway({
@@ -599,7 +604,6 @@ function completeCleanupBookkeeping(params: {
 }) {
   if (params.cleanup === "delete") {
     subagentRuns.delete(params.runId);
-    internalHookEmittedRunIds.delete(params.runId);
     persistSubagentRuns();
     retryDeferredCompletedAnnounces(params.runId);
     return;
@@ -714,7 +718,6 @@ export function replaceSubagentRunAfterSteer(params: {
   if (previousRunId !== nextRunId) {
     subagentRuns.delete(previousRunId);
     resumedRuns.delete(previousRunId);
-    internalHookEmittedRunIds.delete(previousRunId);
   }
 
   const now = Date.now();
@@ -733,6 +736,7 @@ export function replaceSubagentRunAfterSteer(params: {
     endedAt: undefined,
     endedReason: undefined,
     endedHookEmittedAt: undefined,
+    internalHookEmittedAt: undefined,
     outcome: undefined,
     cleanupCompletedAt: undefined,
     cleanupHandled: false,
@@ -874,7 +878,7 @@ export function resetSubagentRegistryForTests(opts?: { persist?: boolean }) {
   subagentRuns.clear();
   resumedRuns.clear();
   endedHookInFlightRunIds.clear();
-  internalHookEmittedRunIds.clear();
+  internalHookInFlightRunIds.clear();
   resetAnnounceQueuesForTests();
   stopSweeper();
   restoreAttempted = false;
@@ -895,7 +899,6 @@ export function addSubagentRunForTests(entry: SubagentRunRecord) {
 export function releaseSubagentRun(runId: string) {
   const didDelete = subagentRuns.delete(runId);
   if (didDelete) {
-    internalHookEmittedRunIds.delete(runId);
     persistSubagentRuns();
   }
   if (subagentRuns.size === 0) {
