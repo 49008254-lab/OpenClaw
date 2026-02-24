@@ -122,6 +122,7 @@ describe("loadModelCatalog", () => {
         models: {
           providers: {
             kilocode: {
+              baseUrl: "",
               models: [
                 {
                   id: "google/gemini-3-pro-preview",
@@ -164,6 +165,7 @@ describe("loadModelCatalog", () => {
         models: {
           providers: {
             qianfan: {
+              baseUrl: "",
               models: [
                 {
                   id: "deepseek-v3.2",
@@ -205,6 +207,7 @@ describe("loadModelCatalog", () => {
         models: {
           providers: {
             kilocode: {
+              baseUrl: "",
               models: [
                 {
                   id: "anthropic/claude-opus-4.6",
